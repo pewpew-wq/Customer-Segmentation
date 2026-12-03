@@ -50,7 +50,7 @@ output: html_document
 │   └── analysis.R              
 ├── reports/
 │   └── retail_segmentation.qmd 
-├── output                  
+├── output                      # Rendered HTML reports and exported figures
 ├── README.md                   # Project documentation and reproduction guide
 └── retail_analytics.Rproj      # RStudio Project file
 ```

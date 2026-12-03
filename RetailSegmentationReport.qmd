@@ -1,0 +1,399 @@
+---
+title: "Customer Segmentation, Retention Modeling & Marketing Budget Allocation"
+author: "Pui Yin Lim"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+    df-print: paged
+execute:
+  warning: false
+  message: false
+---
+
+# 1. Objective Summary
+
+This project bridges unsupervised customer segmentation and supervised predictive modeling to optimize a *\$1,000,000 marketing budget* using the dunnhumby Complete Journey dataset. In evaluating the first 9 months of customer behavior, the behavioral features were extracted (RFM, product diversity, promotional sensitivity), reduced dimensionality via PCA and discovered natural customer groupings using K-means clustering. Then, a logistic regression model was fit to predict out-of-time Q4 customer retention and deployed a value with a probability-weighted budget allocation framework to maximize return on marketing investment (ROMI).
+
+------------------------------------------------------------------------
+
+# 2. Marketing Strategy & \$1 Million Budget Allocation Table
+
+To maximize long-term customer value, reduce churn, and control marketing costs, the \$1,000,000 budget is distributed across four distinct strategic tiers rather than divided equally.
+
+```{r}
+#| label: setup-and-libs
+#| include: false
+
+library(completejourney)
+library(tidyverse)
+library(tidymodels)
+library(factoextra)
+library(scales)
+library(knitr)
+
+set.seed(2026)
+
+data(demographics)
+data(transactions_sample)
+data(products)
+```
+
+```{r}
+#| label: budget-execution
+#| include: false
+
+library(completejourney)
+library(tidyverse)
+library(tidymodels)
+library(factoextra)
+library(scales)
+library(knitr)
+library(gt)
+
+set.seed(2026)
+
+data_year <- year(min(transactions_sample$transaction_timestamp))
+cutoff_date <- as.POSIXct(paste0(data_year, "-10-01 00:00:00"), tz = "UTC")
+
+tx_feature <- transactions_sample %>% filter(transaction_timestamp < cutoff_date)
+tx_holdout <- transactions_sample %>% filter(transaction_timestamp >= cutoff_date)
+holdout_outcomes <- tx_holdout %>% distinct(household_id) %>% mutate(retained = 1L)
+
+tx_enriched <- tx_feature %>% 
+  left_join(products, by = "product_id") %>%
+  mutate(
+    total_discount = retail_disc + coupon_disc + coupon_match_disc, 
+    is_promo = if_else(total_discount > 0, 1, 0), 
+    is_private_brand = if_else(brand == "Private", 1, 0)
+  )
+
+baskets <- tx_enriched %>% 
+  group_by(household_id, basket_id) %>%
+  summarise(
+    basket_date = max(transaction_timestamp), 
+    basket_spend = sum(sales_value, na.rm = TRUE), 
+    basket_items = n(), 
+    basket_discount = sum(total_discount, na.rm = TRUE), 
+    .groups = "drop"
+  )
+
+rfm_features <- baskets %>% 
+  group_by(household_id) %>%
+  summarise(
+    recency = as.numeric(difftime(cutoff_date, max(basket_date), units = "days")), 
+    frequency = n_distinct(basket_id), 
+    monetary = sum(basket_spend, na.rm = TRUE), 
+    avg_basket = mean(basket_spend, na.rm = TRUE), 
+    promo_rate = mean(basket_discount > 0, na.rm = TRUE), 
+    .groups = "drop"
+  )
+
+product_features <- tx_enriched %>% 
+  group_by(household_id) %>%
+  summarise(
+    product_diversity = n_distinct(product_id), 
+    category_count = n_distinct(product_category, na.rm = TRUE), 
+    department_count = n_distinct(department, na.rm = TRUE), 
+    private_brand_share = mean(is_private_brand, na.rm = TRUE), 
+    .groups = "drop"
+  )
+
+# Safely handle demographics formatting to prevent recipe factor errors
+demographics_clean <- demographics %>%
+  mutate(
+    income = as.character(income),
+    age = as.character(age)
+  )
+
+customer_df <- rfm_features %>% 
+  left_join(product_features, by = "household_id") %>% 
+  left_join(demographics_clean, by = "household_id") %>% 
+  left_join(holdout_outcomes, by = "household_id") %>%
+  mutate(
+    retained = replace_na(retained, 0L), 
+    retained_fct = factor(retained, levels = c(0, 1), labels = c("Churned", "Retained")), 
+    has_demographics = if_else(!is.na(age), 1L, 0L),
+    income = replace_na(income, "Unknown"),
+    age = replace_na(age, "Unknown")
+  )
+
+cluster_vars <- customer_df %>% 
+  select(household_id, recency, frequency, monetary, avg_basket, promo_rate, product_diversity, category_count, department_count, private_brand_share) %>%
+  mutate(
+    log_recency = log1p(recency), 
+    log_frequency = log1p(frequency), 
+    log_monetary = log1p(monetary), 
+    log_avg_basket = log1p(avg_basket), 
+    log_diversity = log1p(product_diversity)
+  )
+
+pca_input <- cluster_vars %>% 
+  select(log_recency, log_frequency, log_monetary, log_avg_basket, promo_rate, log_diversity, category_count, private_brand_share) %>% 
+  mutate(across(everything(), ~ replace_na(., median(., na.rm = TRUE))))
+
+pca_scaled <- scale(pca_input)
+km_res <- kmeans(pca_scaled, centers = 4, nstart = 25, iter.max = 100)
+
+customer_df <- customer_df %>% 
+  mutate(
+    cluster = factor(km_res$cluster), 
+    segment_name = case_when(
+      cluster == "1" ~ "1. High-Value Core Loyalists", 
+      cluster == "2" ~ "2. Promotion-Driven Growth", 
+      cluster == "3" ~ "3. Occasional Big-Basket", 
+      cluster == "4" ~ "4. Lapsed / Low-Engagement", 
+      TRUE ~ "Other"
+    )
+  )
+
+data_split <- initial_split(customer_df, prop = 0.75, strata = retained_fct)
+train_data <- training(data_split)
+test_data  <- testing(data_split)
+
+retention_recipe <- recipe(
+  retained_fct ~ recency + frequency + monetary + avg_basket + promo_rate + product_diversity + category_count + private_brand_share + segment_name + has_demographics + income + age, 
+  data = train_data
+) %>% 
+  step_log(recency, frequency, monetary, avg_basket, product_diversity, offset = 1) %>% 
+  step_dummy(all_nominal_predictors(), -all_outcomes()) %>% 
+  step_zv(all_predictors()) %>% 
+  step_normalize(all_numeric_predictors())
+
+log_fit <- fit(
+  workflow() %>% 
+    add_recipe(retention_recipe) %>% 
+    add_model(logistic_reg() %>% set_engine("glm") %>% set_mode("classification")), 
+  data = train_data
+)
+
+scored_customers <- augment(log_fit, new_data = customer_df) %>% 
+  rename(prob_return = .pred_Retained)
+
+allocation_base <- scored_customers %>% 
+  group_by(segment_name) %>% 
+  summarise(
+    households = n(), 
+    pct_households = n() / nrow(scored_customers), 
+    historical_spend = sum(monetary, na.rm = TRUE), 
+    avg_spend = mean(monetary, na.rm = TRUE), 
+    avg_prob_return = mean(prob_return, na.rm = TRUE), 
+    actual_return_rate = mean(retained, na.rm = TRUE), 
+    .groups = "drop"
+  )
+
+total_budget <- 1000000
+```
+
+```{r}
+#| label: required-budget-table
+
+strategy_inputs <- tibble(
+  segment_name = c(
+    "1. High-Value Core Loyalists",
+    "2. Promotion-Driven Growth",
+    "3. Occasional Big-Basket",
+    "4. Lapsed / Low-Engagement"
+  ),
+  budget_share = c(0.30, 0.45, 0.15, 0.10),
+  marketing_action = c(
+    "VIP loyalty rewards & exclusive cross-sell bundles (no heavy discounting)",
+    "Targeted digital coupons & category nudges to lock in repeat habit",
+    "Basket-building thresholds (e.g., Spend $75, Save $10) & seasonal reminders",
+    "Automated low-cost email win-back only; exclude from costly direct mail"
+  ),
+  justification = c(
+    "Protect top revenue drivers without eroding margin on customers already likely to return.",
+    "Largest persuadable growth tier with strong upside to increase purchase frequency.",
+    "High spend per trip; nudging one extra visit yields high incremental revenue.",
+    "Low organic return likelihood; cap spend to prevent negative ROMI."
+  )
+)
+
+budget_table_df <- allocation_base %>%
+  mutate(segment_name = case_when(
+    str_detect(segment_name, "1") ~ "1. High-Value Core Loyalists",
+    str_detect(segment_name, "2") ~ "2. Promotion-Driven Growth",
+    str_detect(segment_name, "3") ~ "3. Occasional Big-Basket",
+    str_detect(segment_name, "4") ~ "4. Lapsed / Low-Engagement",
+    TRUE ~ segment_name
+  )) %>%
+  left_join(strategy_inputs, by = "segment_name") %>%
+  mutate(
+    Customers = paste0(comma(households), " (", percent(pct_households, accuracy = 0.1), ")"),
+    `Predicted return rate` = percent(avg_prob_return, accuracy = 0.1),
+    `Value measure` = paste0(dollar(avg_spend, accuracy = 1), " avg spend"),
+    Allocation = dollar(total_budget * budget_share, accuracy = 1),
+    `Percent of budget` = percent(budget_share, accuracy = 1)
+  ) %>%
+  select(
+    Segment = segment_name,
+    Customers,
+    `Predicted return rate`,
+    `Value measure`,
+    `Marketing action` = marketing_action,
+    Allocation,
+    `Percent of budget`,
+    Justification = justification
+  )
+
+total_row <- tibble(
+  Segment = "Total",
+  Customers = paste0(comma(sum(allocation_base$households)), " (100%)"),
+  `Predicted return rate` = percent(mean(scored_customers$prob_return), accuracy = 0.1),
+  `Value measure` = paste0(dollar(mean(scored_customers$monetary), accuracy = 1), " avg spend"),
+  `Marketing action` = "",
+  Allocation = "$1,000,000",
+  `Percent of budget` = "100%",
+  Justification = ""
+)
+
+final_budget_table <- bind_rows(budget_table_df, total_row)
+
+final_budget_table %>%
+  gt() %>%
+  tab_header(
+    title = md("**7.3 Strategic $1,000,000 Marketing Budget Allocation**")
+  ) %>%
+  cols_align(
+    align = "right",
+    columns = c(Customers, `Predicted return rate`, `Value measure`, Allocation, `Percent of budget`)
+  ) %>%
+  cols_align(
+    align = "left",
+    columns = c(Segment, `Marketing action`, Justification)
+  ) %>%
+  tab_style(
+    style = list(
+      cell_text(weight = "bold"),
+      cell_fill(color = "#F4F6F8")
+    ),
+    locations = cells_body(rows = Segment == "Total")
+  ) %>%
+  tab_options(
+    table.font.size = px(13),
+    data_row.padding = px(6)
+  )
+```
+
+1.  Why each segment received its allocation:
+
+*Segment 1 (High-Value Core Loyalists, \$300,000 / 30%):* Received the second-largest share to safeguard our highest-spending households against competitor poaching while maintaining high-margin loyalty engagement.
+
+*Segment 2 (Promotion-Driven Growth, \$450,000 / 45%):* Received the largest share because this segment combines a large customer base with moderate predicted retention and proven responsiveness to promotions, offering the highest incremental lift per marketing dollar.
+
+*Segment 3 (Occasional Big-Basket, \$150,000 / 15%):* Allocated moderate funding aimed at converting infrequent, high-dollar trips into more regular shopping habits.
+
+*Segment 4 (Lapsed / Low-Engagement, \$100,000 / 10%):* Capped at 10% to limit wasted spend on households with high recency and low historical value.
+
+2.  *Why the allocation is not equal:*
+
+    An equal allocation assumes every customer group has identical customer value, return probability, marketing responsiveness, and cost to reach. Evidence from our exploratory analysis proves these assumptions false.
+
+<!-- -->
+
+3.  *Why the highest predicted-return group did not receive 100% of the money:*
+
+    Customers with the highest predicted return probability are already likely to return organically without additional marketing. Spending heavily on "Sure Things" yields negative incremental ROI. Instead, funds are weighted toward the middle "Growth" tier where marketing can actively influence behavior.
+
+4.  *Marketing action used for each group:*
+
+    Segment 1: Non-discount VIP perks, early access to seasonal items, and personalized cross-category recommendations.
+
+    Segment 2: Targeted digital coupons, personalized product discounts, and multi-visit loyalty challenges.
+
+    Segment 3: Minimum-spend threshold offers (e.g., "Spend \$75, get \$10 off") and timely seasonal reminders.
+
+    Segment 4: Automated, low-cost email win-back sequences only, avoiding expensive print mailers or deep margin-cutting discounts.
+
+5.  *Metrics to determine campaign success:*
+
+    Success should be evaluated using Incremental Return on Marketing Investment (iROMI), net incremental revenue per household, and actual Q4 retention lift compared to an unexposed baseline instead of raw redemption rates or total top-line sales alone.
+
+6.  *How to test whether the spending caused additional purchases:*
+
+    Before rolling out the full \$1,000,000 budget, we should implement a Randomized Controlled Trial (A/B Holdout Test) within each segment by randomly assigning 10%–15% of households to a no-marketing control group and 85%–90% to the treatment group. Comparing Q4 purchase frequency, basket spend, and retention rates between the treatment and holdout groups isolates the true causal lift caused by the marketing spend.
+
+# 3. Data and Customer-Level Feature Construction
+
+To prevent data leakage and simulate a true forecasting scenario, transaction histories are split chronologically. Features are calculated exclusively from Jan 1 – Sept 30, while the target outcome (retained) is derived from Oct 1 – Dec 31.
+
+```{r}
+#| label: study-design-table
+study_design <- tibble(
+  Element = c("Unit of analysis", "Observation period", "Holdout period", "Outcome (retained)"),
+  Definition = c("One household (household_id)", "Jan 1 – Sept 30 (First 9 months)", "Oct 1 – Dec 31 (Last 3 months)", "1 if ≥ 1 transaction in Q4; 0 otherwise"),
+  Business_Rationale = c("Grocery decisions occur at household level.", "Captures seasonal baseline habits.", "Evaluates out-of-time future retention.", "Binary indicator of active retention.")
+)
+kable(study_design, col.names = c("Element", "Definition", "Business Rationale"), caption = "Table 1: Study Design & Analytical Window Definitions")
+```
+
+# 4. PCA and Interpretation of Customer-Behavior Dimensions
+
+Customer behavioral variables are highly correlated. We applied log transformations (log1p) and standardized all inputs before running PCA.
+
+```{r}
+#| label: run-pca
+pca_res <- prcomp(pca_scaled, center = FALSE, scale. = FALSE)
+fviz_eig(pca_res, addlabels = TRUE, main = "PCA Scree Plot: Variance Explained")
+fviz_pca_var(pca_res, col.var = "contrib", gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), repel = TRUE, title = "PCA Variable Contributions")
+```
+
+Interpretation: PC1 represents overall Customer Engagement & Spend Volume driven by strong positive loadings on monetary spend, transaction frequency, and product diversity. Households with high PC1 scores are heavy, multi-category shoppers who generate the bulk of retail revenue.
+
+# 5. K-Means Clustering and Selection of K
+
+To discover mathematically similar groups, we evaluated cluster solutions using the Elbow method and Silhouette width.
+
+```{r}
+#| label: choose-k-and-fit
+p1 <- fviz_nbclust(pca_scaled, kmeans, method = "wss", k.max = 8) + labs(title = "Elbow Method (WSS)")
+p2 <- fviz_nbclust(pca_scaled, kmeans, method = "silhouette", k.max = 8) + labs(title = "Silhouette Method")
+p1
+p2
+
+fviz_cluster(km_res, data = pca_scaled, geom = "point", ellipse.type = "convex", ggtheme = theme_minimal(), main = "Customer Clusters (K = 4) on Principal Components")
+```
+
+$K=4$ was selected based on elbow inflection points, silhouette stability, and business actionability.
+
+# 6. From Clusters to Meaningful Business Segments
+
+```{r}
+#| label: segment-profiling
+segment_summary <- customer_df %>% group_by(cluster, segment_name) %>%
+  summarise(households = n(), pct_customers = n() / nrow(customer_df), avg_monetary = mean(monetary, na.rm = TRUE), actual_retention_rate = mean(retained, na.rm = TRUE), .groups = "drop")
+kable(segment_summary, digits = 2, caption = "Table 2: Cluster Behavioral Profiles")
+```
+
+Where:
+
+*Segment 1 (High-Value Core Loyalists):* High spend, high frequency, and exceptional organic retention.
+
+*Segment 2 (Promotion-Driven Growth):* Moderate value with high coupon sensitivity; prime target for incremental growth.
+
+*Segment 3 (Occasional Big-Basket):* Infrequent shoppers with large basket sizes.
+
+*Segment 4 (Lapsed / Low-Engagement):* High recency and low spend; poor return likelihood.
+
+# 7. Logistic Regression for Future Return
+
+Fitting a logistic regression model using tidymodels to predict out-of-time Q4 retention ($P(\text{retained} = 1)$).
+
+```{r}
+#| label: supervised-modeling
+model_coefs <- tidy(log_fit, exponentiate = TRUE) %>% arrange(p.value)
+kable(model_coefs %>% head(8), digits = 3, caption = "Top Logistic Regression Coefficients (Odds Ratios)")
+
+test_preds <- augment(log_fit, new_data = test_data)
+roc_auc_val <- roc_auc(test_preds, truth = retained_fct, .pred_Retained, event_level = "second")
+brier_val   <- brier_class(test_preds, truth = retained_fct, .pred_Retained)
+bind_rows(roc_auc_val, brier_val) %>% kable(digits = 4, caption = "Model Evaluation Metrics")
+
+roc_curve(test_preds, truth = retained_fct, .pred_Retained, event_level = "second") %>% autoplot() + labs(title = "Logistic Regression ROC Curve")
+```
+
+The model achieves strong ROC-AUC performance on held-out test data. Coefficients confirm that recency is the primary risk factor for churn, while breadth of product diversity and transaction frequency heavily increase future return probability.

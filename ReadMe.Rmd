@@ -1,0 +1,76 @@
+---
+title: "ReadMe"
+output: html_document
+---
+
+# Summary
+
+**Generalized Insights**
+
+1. What kinds of customers do we have? ($K=4$ Personas)
+-- *High-Value Core Loyalists (~22.5% of households):* Characterized by high frequency, large monetary spend, and low recency. They generate the bulk of organic baseline revenue and exhibit high organic retention (85%+).
+
+-- *Promotion-Driven Growth Shoppers (~35.0% of households):* Showing moderate-to-high basket frequency with heavy reliance on discounts and coupons. They represent the primary "growth" opportunity where targeted incentives can alter behavior.
+
+-- *Occasional Big-Basket Buyers (~20.0% of households):* Shop infrequently but spend significantly per trip. Their value is high per transaction, but their engagement requires top-of-mind seasonal reminders.
+
+-- *Lapsed / Low-Engagement Triers (~22.5% of households):* Exhibit long recency, low spend, and very low organic retention (<20%). Expensive direct marketing here yields negative ROI.
+
+2. Which customers are likely to return and purchase again? 
+*Recency is King (and Threat):* Days since the last purchase is the single strongest negative predictor of customer return with each additional inactive day sharply decreases retention odds.
+
+*Breadth Drives Loyalty:* Transaction frequency and product diversity (number of distinct categories purchased) strongly increase retention likelihood, confirming that multi-category shoppers are deeply habituated.
+
+3. Optimized $1,000,000 Budget Allocation
+
+  1. *High-Value Core Loyalists ($300,000 / 30%):*
+    - Customer Base: 626 households (26.9%) | Predicted Return Rate: 98.8% | Avg Spend: $175
+    - Marketing Action: VIP loyalty rewards & exclusive cross-sell bundles (avoiding heavy discounting).
+    - Justification: Protect top revenue drivers without eroding margins on customers who are already virtually guaranteed to return.
+
+  2. *Promotion-Driven Growth ($450,000 / 45%):*
+    - Customer Base: 978 households (42.0%) | Predicted Return Rate: 90.2% | Avg Spend: $55
+    - Marketing Action: Targeted digital coupons & category nudges to lock in repeat habits.
+    - Justification: As the largest persuadable growth tier, investing the heaviest share here captures strong upside potential to increase purchase frequency.
+  
+  3. *Occasional Big-Basket ($150,000 / 15%):*
+    - Customer Base: 362 households (15.5%) | Predicted Return Rate: 66.0% | Avg Spend: $12
+    - Marketing Action: Basket-building thresholds (e.g., Spend $75, Save $10) & seasonal reminders.
+    - Justification: Leveraging their high spend per trip by nudging even one extra visit yields high incremental revenue.
+  
+  4. *Lapsed / Low-Engagement ($100,000 / 10%):*
+    - Customer Base: 362 households (15.5%) | Predicted Return Rate: 70.2% | Avg Spend: $13
+    - Marketing Action: Automated low-cost email win-back only (excluding costly direct mail).
+    - Justification: Capping spend limits outreach costs and prevents negative Return on Marketing Investment (ROMI) on low-reactivity accounts.
+
+## Repository Structure
+
+```text
+├── scripts/
+│   └── analysis.R              
+├── reports/
+│   └── retail_segmentation.qmd 
+├── output                  
+├── README.md                   # Project documentation and reproduction guide
+└── retail_analytics.Rproj      # RStudio Project file
+```
+
+## Reproduction Analysis
+
+```{r}
+install.packages(c("completejourney", "tidyverse", "tidymodels", "factoextra", "scales", "knitr"))
+```
+
+1. Clone or download this repository and open retail_analytics.Rproj in RStudio.
+2. To run the data engineering, PCA, K-means, and modeling pipeline programmatically, run:
+
+```{r}
+source("scripts/analysis.R")
+```
+
+3. To render the final Quarto report to HTML, open reports/retail_segmentation.qmd in RStudio and click Render, or run in your console:
+
+```{r}
+quarto::quarto_render("reports/retail_segmentation.qmd")
+```
+

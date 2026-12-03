@@ -46,11 +46,15 @@ output: html_document
 ## Repository Structure
 
 ```text
+├── RetailSegmentationReport_files/
+│   └── figure-html             #figure pngs
+│   └── libs                    
 ├── scripts/
 │   └── analysis.R              
 ├── reports/
-│   └── retail_segmentation.qmd 
-├── output                      # Rendered HTML reports and exported figures
+│   └── RetailSegmentationReport.qmd
+├── output/                     # Rendered HTML reports and exported figures
+│   └── RetailSegmentationReport.html, RetailSegmentationReportRendered.html, analysis.html
 ├── README.md                   # Project documentation and reproduction guide
 └── retail_analytics.Rproj      # RStudio Project file
 ```
